@@ -28,7 +28,8 @@ def process_data(df):
     
     # Calculated fields
     df_clean['MonthYear'] = df_clean['Date'].dt.to_period('M').astype(str)
-    df_clean['AOV'] = df_clean['Sales'] / df_clean.groupby('OrderID')['Sales'].transform('count')  # Approx AOV
+    # Approx AOV
+    df_clean['AOV'] = df_clean['Sales'] / df_clean.groupby('OrderID')['Sales'].transform('count')
     df_clean['ProfitMargin'] = (df_clean['Profit'] / df_clean['Sales']) * 100
     
     # Aggregations
@@ -36,8 +37,8 @@ def process_data(df):
         'Total Sales': df_clean['Sales'].sum(),
         'Total Profit': df_clean['Profit'].sum(),
         'Total Orders': df_clean['OrderID'].nunique(),
-'Profit Margin %': round(df_clean['ProfitMargin'].mean(skipna=True), 2),
-        'Avg Order Value': df_clean['Sales'].sum() / df_clean['OrderID'].nunique()
+        'Profit Margin %': round(df_clean['ProfitMargin'].mean(skipna=True), 2),
+        'Avg Order Value': df_clean['Sales'].sum() / df_clean['OrderID'].nunique() if df_clean['OrderID'].nunique() > 0 else 0
     }
     
     monthly_sales = df_clean.groupby('MonthYear')['Sales'].sum().reset_index()
@@ -62,64 +63,83 @@ def create_kpi_cards(kpis):
         st.metric("Avg Order Value", f"${kpis['Avg Order Value']:,.2f}")
 
 def insights(df):
-    
     if df.empty:
-    def main():
         return
-        
+    
+    st.subheader("💡 Insights")
     st.write(f"Filtered rows: {len(df)}")
     
     # Best product (total sales)
     product_sales = df.groupby('Product')['Sales'].sum()
     if not product_sales.empty:
-        st.title("📈 Sales Performance Dashboard")
+        best_product = product_sales.idxmax()
+        st.info(f"**Best-selling Product**: {best_product}")
     else:
-        st.markdown("---")
+        st.info("**Best-selling Product**: N/A")
     
     # Worst region (profit)
     region_profit_agg = df.groupby('Region')['Profit'].sum()
     if not region_profit_agg.empty:
-        
+        worst_region = region_profit_agg.idxmin()
+        st.warning(f"**Worst Profit Region**: {worst_region}")
     else:
-        df = load_data()
+        st.warning("**Worst Profit Region**: N/A")
     
     # Discount impact
-    high_discount = df[df['DiscountPercent'] > df['DiscountPercent'].quantile(0.75)]
-    if len(high_discount) > 0:
-        df_processed, kpis, monthly_sales, top_products, region_profit = process_data(df)
-        high_disc_pct = round(df['DiscountPercent'].quantile(0.75), 1)
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            st.info(f"**Best-selling Product**: {best_product}")
-        with col2:
-            st.warning(f"**Worst Profit Region**: {worst_region}")
-        with col3:
-            st.success(f"**Discount Impact**: High discounts (> {high_disc_pct}%) reduce margin by avg {discount_diff}%")
-    else:
-        
-        with col1:
-            st.info(f"**Best-selling Product**: {best_product}")
-        with col2:
-            st.warning(f"**Worst Profit Region**: {worst_region}")
-        with col3:
+    if 'DiscountPercent' in df.columns and not df['DiscountPercent'].empty:
+        high_discount_threshold = df['DiscountPercent'].quantile(0.75)
+        high_discount = df[df['DiscountPercent'] > high_discount_threshold]
+        if len(high_discount) > 0 and 'ProfitMargin' in df.columns:
+            low_disc = df[df['DiscountPercent'] <= high_discount_threshold]
+            if len(low_disc) > 0 and not low_disc['ProfitMargin'].empty and not high_discount['ProfitMargin'].empty:
+                discount_diff = round(low_disc['ProfitMargin'].mean() - high_discount['ProfitMargin'].mean(), 1)
+                st.success(f"**Discount Impact**: High discounts (> {high_discount_threshold:.1f}%) reduce margin by avg {discount_diff}%")
+            else:
+                st.info("**Discount Impact**: Insufficient data for comparison")
+        else:
             st.info("**Discount Impact**: Insufficient data")
+    else:
+        st.info("**Discount Impact**: No discount data available")
+
+def main():
+    try:
+        df = load_data()
+    except Exception as e:
+        st.error(f"Error loading data: {e}")
+        return
+    
+    df_processed_full, kpis_full, monthly_sales_full, top_products_full, region_profit_full = process_data(df)
+    
     # Sidebar filters
     st.sidebar.header("Filters")
-    region_filter = st.sidebar.multiselect("Region", options=df['Region'].unique(), default=df['Region'].unique())
-    category_filter = st.sidebar.multiselect("Category", options=df['Category'].unique(), default=df['Category'].unique())
-    date_range = st.sidebar.date_input("Date Range", value=(df['Date'].min().date(), df['Date'].max().date()))
+    region_filter = st.sidebar.multiselect("Region", options=df_processed_full['Region'].unique(), default=list(df_processed_full['Region'].unique()))
+    category_filter = st.sidebar.multiselect("Category", options=df_processed_full['Category'].unique(), default=list(df_processed_full['Category'].unique()))
+    date_range = st.sidebar.date_input("Date Range", value=(df_processed_full['Date'].min().date(), df_processed_full['Date'].max().date()))
     
-    start_date = pd.to_datetime(date_range[0])
-    end_date = pd.to_datetime(date_range[1])
-    filtered_df = df_processed[
-        (df_processed['Region'].isin(region_filter)) &
-        (df_processed['Category'].isin(category_filter)) &
-        (df_processed['Date'].between(start_date, end_date))
+    if len(date_range) == 2:
+        start_date = pd.to_datetime(date_range[0])
+        end_date = pd.to_datetime(date_range[1])
+    else:
+        start_date = df_processed_full['Date'].min()
+        end_date = df_processed_full['Date'].max()
+    
+    filtered_df = df_processed_full[
+        (df_processed_full['Region'].isin(region_filter)) &
+        (df_processed_full['Category'].isin(category_filter)) &
+        (df_processed_full['Date'].between(start_date, end_date))
     ]
+    
+    if filtered_df.empty:
+        st.warning("No data available for the selected filters.")
+        return
+    
+    df_processed, kpis, monthly_sales, top_products, region_profit = process_data(filtered_df)
+    
+    st.title("📈 Sales Performance Dashboard")
     
     _, kpis_cols, _ = st.columns([1, 3, 1])
     with kpis_cols:
-        create_kpi_cards(process_data(filtered_df)[1])
+        create_kpi_cards(kpis)
     
     tab1, tab2, tab3, tab4 = st.tabs(["📊 Overview", "📱 Products", "🌍 Regions", "⏰ Time Analysis"])
     
@@ -172,15 +192,22 @@ def insights(df):
     csv = filtered_df.to_csv(index=False).encode('utf-8')
     st.download_button("Download Filtered Data", csv, "sales_data_filtered.csv", "text/csv")
     
-    # PDF summary (simple text report)
+    # Summary report
     buffer = io.StringIO()
     buffer.write("Sales Performance Summary\n")
-    buffer.write(f"Date Range: {date_range[0]} to {date_range[1]}\n")
-    for k, v in process_data(filtered_df)[1].items():
-        buffer.write(f"{k}: {v}\n")
+    buffer.write(f"Date Range: {start_date.date()} to {end_date.date()}\n")
+    for k, v in kpis.items():
+        if isinstance(v, float):
+            if 'Sales' in k or 'Profit' in k or 'Value' in k:
+                buffer.write(f"{k}: ${v:,.2f}\n")
+            elif '%' in k:
+                buffer.write(f"{k}: {v}%\n")
+            else:
+                buffer.write(f"{k}: {v:.2f}\n")
+        else:
+            buffer.write(f"{k}: {v}\n")
     pdf_str = buffer.getvalue()
     st.download_button("Download Summary Report", pdf_str, "sales_summary.txt", "text/plain")
 
 if __name__ == "__main__":
     main()
-
